@@ -1,0 +1,124 @@
+# Build the plugin (manifest.json + dist/plugin.wasm) on every push and pull request, and
+# upload it as an artifact. A tag vX.Y.Z also publishes a GitHub release with a zip and
+# SHA256SUMS. Toolchain versions come from mise.toml, so local builds and CI match.
+name: build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Node (version from mise.toml)
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install_args: node
+
+      # Installed by hand rather than through mise, so the binary names and the checksum
+      # check are explicit. The checksums come from the same release pages: they catch a
+      # broken download, not a compromised release.
+      - name: extism-js and binaryen (versions from mise.toml)
+        run: |
+          set -euo pipefail
+          extism=$(grep '"github:extism/js-pdk"' mise.toml | cut -d'"' -f4)
+          binaryen=$(grep '"github:webassembly/binaryen"' mise.toml | cut -d'"' -f4)
+          echo "extism-js $extism, binaryen $binaryen"
+          tools="$RUNNER_TEMP/tools"
+          mkdir -p "$tools/bin"
+          cd "$tools"
+          fetch() {  # url: download a release asset and check it against its .sha256 file
+            local file=${1##*/}
+            curl -fsSL --retry 3 -o "$file" "$1"
+            curl -fsSL --retry 3 -o "$file.sha256" "$1.sha256"
+            echo "$(cut -d' ' -f1 "$file.sha256")  $file" | sha256sum -c -
+          }
+          fetch "https://github.com/extism/js-pdk/releases/download/$extism/extism-js-x86_64-linux-$extism.gz"
+          gunzip -c "extism-js-x86_64-linux-$extism.gz" > bin/extism-js
+          chmod +x bin/extism-js
+          fetch "https://github.com/WebAssembly/binaryen/releases/download/$binaryen/binaryen-$binaryen-x86_64-linux.tar.gz"
+          tar -xzf "binaryen-$binaryen-x86_64-linux.tar.gz"
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "$tools/binaryen-$binaryen/bin" >> "$GITHUB_PATH"
+
+      - name: Versions agree
+        id: version
+        run: |
+          set -euo pipefail
+          manifest=$(jq -r .version manifest.json)
+          package=$(jq -r .version package.json)
+          if [ "$manifest" != "$package" ]; then
+            echo "::error::manifest.json says $manifest, package.json says $package"; exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$manifest" ]; then
+            echo "::error::tag $GITHUB_REF_NAME doesn't match manifest version $manifest"; exit 1
+          fi
+          echo "version=$manifest" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run package
+
+      - name: Checksums
+        working-directory: release
+        run: |
+          sha256sum raw-jpg-stacker/manifest.json raw-jpg-stacker/dist/plugin.wasm | tee SHA256SUMS
+          {
+            echo "### raw-jpg-stacker ${{ steps.version.outputs.version }} (${GITHUB_SHA::7})"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: raw-jpg-stacker-${{ steps.version.outputs.version }}-${{ github.sha }}
+          path: |
+            release/raw-jpg-stacker
+            release/SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: raw-jpg-stacker-${{ needs.build.outputs.version }}-${{ github.sha }}
+          path: release
+
+      - name: GitHub release
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          zip="raw-jpg-stacker-$GITHUB_REF_NAME.zip"
+          zip -r "$zip" raw-jpg-stacker
+          sha256sum "$zip" >> SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" "$zip" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "Built from $GITHUB_SHA by the build workflow. Unzip into the folder set as IMMICH_PLUGINS_INSTALL_FOLDER."
