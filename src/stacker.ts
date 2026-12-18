@@ -20,22 +20,51 @@ export type StackResult =
 
 type SearchResponse = { assets?: { items?: AssetLike[] } };
 
-const call = <T>(request: HttpRequest, config: StackerConfig, path: string, body: unknown): T => {
+/** `GET /api/assets/{id}` includes the stack; search results never do. */
+type AssetWithStack = { id: string; stack?: { id: string } | null };
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(method: string, path: string, status: number, body: string) {
+    super(`raw-jpg-stacker: ${method} ${path} failed with ${status}: ${body.slice(0, 500)}`);
+    this.status = status;
+  }
+}
+
+const send = <T>(request: HttpRequest, config: StackerConfig, method: 'GET' | 'POST', path: string, body?: unknown): T => {
+  const headers: Record<string, string> = { Accept: 'application/json', 'x-api-key': config.apiKey };
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
   const response = request(`${config.serverUrl}/api${path}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'x-api-key': config.apiKey,
-    },
-    body: JSON.stringify(body),
+    method,
+    headers,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
 
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`raw-jpg-stacker: POST ${path} failed with ${response.status}: ${response.body.slice(0, 500)}`);
+    throw new ApiError(method, path, response.status, response.body);
   }
 
   return (response.body ? JSON.parse(response.body) : {}) as T;
+};
+
+/**
+ * The stack id that every asset of the group is already in, or undefined. Lookup failures count as
+ * "not stacked", so the caller reports its own error instead of a lookup error.
+ */
+const findSharedStack = (request: HttpRequest, config: StackerConfig, assetIds: string[]): string | undefined => {
+  try {
+    const stackIds = new Set(
+      assetIds.map((id) => send<AssetWithStack>(request, config, 'GET', `/assets/${encodeURIComponent(id)}`).stack?.id ?? ''),
+    );
+    const [only] = stackIds;
+    return stackIds.size === 1 && only ? only : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 /** Server-side search: same file stem, images only, not already stacked, around the same capture time. */
@@ -72,7 +101,7 @@ export const stackAsset = (
     return { action: 'skipped', reason: eligibility.reason };
   }
 
-  const search = call<SearchResponse>(request, config, '/search/metadata', buildSearchQuery(asset, eligibility.stem, config));
+  const search = send<SearchResponse>(request, config, 'POST', '/search/metadata', buildSearchQuery(asset, eligibility.stem, config));
   const siblings = findSiblings(asset, search.assets?.items ?? [], config);
   const group = orderForStack([asset, ...siblings], config);
 
@@ -83,8 +112,23 @@ export const stackAsset = (
   }
 
   const assetIds = group.map(({ id }) => id);
-  const stack = call<{ id: string }>(request, config, '/stacks', { assetIds });
+  const names = group.map(({ originalFileName }) => originalFileName).join(' + ');
 
-  log.info(`raw-jpg-stacker: stacked ${group.map(({ originalFileName }) => originalFileName).join(' + ')} (stack ${stack.id})`);
+  let stack: { id: string };
+  try {
+    stack = send<{ id: string }>(request, config, 'POST', '/stacks', { assetIds });
+  } catch (error) {
+    // Both files of a pair often finish metadata extraction at the same moment, so the partner's run
+    // can create this stack first. Immich then rejects our insert (one stack per cover asset) with a
+    // 500. That is a win for the partner, not a failure: check before reporting an error.
+    const shared = error instanceof ApiError && error.status >= 500 ? findSharedStack(request, config, assetIds) : undefined;
+    if (!shared) {
+      throw error;
+    }
+    log.info(`raw-jpg-stacker: ${names} already stacked by a parallel run (stack ${shared})`);
+    return { action: 'skipped', reason: 'already stacked by a parallel run' };
+  }
+
+  log.info(`raw-jpg-stacker: stacked ${names} (stack ${stack.id})`);
   return { action: 'stacked', stackId: stack.id, assetIds };
 };

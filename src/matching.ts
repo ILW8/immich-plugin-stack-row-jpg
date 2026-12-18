@@ -281,7 +281,9 @@ export const findSiblings = (asset: AssetLike, candidates: AssetLike[], config: 
 /**
  * Deterministic order: preferred kind first, then by position in the extension list, then by id.
  * Both files of a pair may be processed at the same time; because both runs produce the same
- * order (same primary), Immich merges the two stacks into one instead of fighting over the cover.
+ * order (same primary), they never fight over the cover. If one run's stack is committed before the
+ * other run asks, Immich merges the second request into it. If the two requests overlap, Immich
+ * rejects the second one with a 500 (unique cover asset); `stackAsset` checks for that case.
  */
 export const orderForStack = (assets: AssetLike[], config: StackerConfig): AssetLike[] => {
   const preferred: FileKind = config.primary === 'RAW' ? 'raw' : 'companion';

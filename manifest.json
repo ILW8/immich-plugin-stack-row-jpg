@@ -1,6 +1,6 @@
 {
   "name": "raw-jpg-stacker",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "title": "RAW + JPEG stacker",
   "description": "Groups RAW files with their camera JPEG/HEIC (same file name, same capture time and shot settings) into a single stack",
   "author": "maxxer",

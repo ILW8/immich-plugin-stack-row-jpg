@@ -27,19 +27,32 @@ const asset = (originalFileName: string, overrides: Partial<AssetLike> = {}): As
   ...overrides,
 });
 
-/** Fake Immich API: answers search with `library`, records stack calls. */
-const fakeServer = (library: AssetLike[], stackStatus = 201) => {
-  const calls: { url: string; body: any; headers?: Record<string, string> }[] = [];
+/**
+ * Fake Immich API: answers search with `library`, records every call. `stacks` maps an asset id to
+ * the stack `GET /api/assets/{id}` reports for it (unlisted: none); a missing asset answers 404.
+ */
+const fakeServer = (library: AssetLike[], stackStatus = 201, stacks: Record<string, string> = {}) => {
+  const calls: { url: string; method?: string; body: any; headers?: Record<string, string> }[] = [];
   const request: HttpRequest = (url, options) => {
     const body = options?.body ? JSON.parse(options.body) : undefined;
-    calls.push({ url, body, headers: options?.headers });
+    calls.push({ url, method: options?.method, body, headers: options?.headers });
     if (url.endsWith('/api/search/metadata')) {
       const prefix = body.filter.originalFileName.startsWith.toLowerCase();
       const items = library.filter((a) => a.originalFileName.toLowerCase().startsWith(prefix) && !a.stackId);
       return { ok: true, status: 200, body: JSON.stringify({ assets: { items } }) };
     }
     if (url.endsWith('/api/stacks')) {
-      return { ok: stackStatus < 300, status: stackStatus, body: JSON.stringify({ id: 'stack-1' }) };
+      const answer = stackStatus < 300 ? { id: 'stack-1' } : { message: 'Failed to create stack' };
+      return { ok: stackStatus < 300, status: stackStatus, body: JSON.stringify(answer) };
+    }
+    const assetMatch = url.match(/\/api\/assets\/([^/]+)$/);
+    if (assetMatch && options?.method === 'GET') {
+      const id = decodeURIComponent(assetMatch[1]);
+      if (!library.some((a) => a.id === id)) {
+        return { ok: false, status: 404, body: 'not found' };
+      }
+      const stack = stacks[id] ? { id: stacks[id], primaryAssetId: 'any', assetCount: 2 } : null;
+      return { ok: true, status: 200, body: JSON.stringify({ id, stack }) };
     }
     return { ok: false, status: 404, body: 'not found' };
   };
@@ -298,7 +311,48 @@ describe('stackAsset', () => {
   it('surfaces API errors so the workflow run is logged as failed', () => {
     const jpg = asset('X.JPG');
     const raw = asset('X.ARW');
-    const { request } = fakeServer([jpg, raw], 400);
+    const { request, calls } = fakeServer([jpg, raw], 400);
     assert.throws(() => stackAsset(jpg, config, request), /POST \/stacks failed with 400/);
+    assert.equal(calls.length, 2, 'a 4xx is never the race, so no stack lookup');
+  });
+});
+
+describe('stackAsset when both files of a pair run at once', () => {
+  // As seen with Immich 3.4.2 on 2026-12-18: 26 of 166 pairs in one import hit this
+  it('reports a skip when the partner run already made the stack', () => {
+    const jpg = asset('_DSC6455.JPG');
+    const raw = asset('_DSC6455.ARW');
+    const { request, calls } = fakeServer([jpg, raw], 500, { [jpg.id]: 'stack-p', [raw.id]: 'stack-p' });
+    const logged: string[] = [];
+
+    const result = stackAsset(raw, config, request, { debug: () => {}, info: (m) => logged.push(m) });
+
+    assert.deepEqual(result, { action: 'skipped', reason: 'already stacked by a parallel run' });
+    assert.deepEqual(
+      calls.map(({ method, url }) => `${method} ${url.replace('http://localhost:2283', '')}`),
+      ['POST /api/search/metadata', 'POST /api/stacks', `GET /api/assets/${jpg.id}`, `GET /api/assets/${raw.id}`],
+    );
+    assert.equal(calls[2].body, undefined, 'GET sends no body');
+    assert.equal(calls[2].headers?.['Content-Type'], undefined);
+    assert.equal(calls[2].headers?.['x-api-key'], 'key');
+    assert.deepEqual(logged, ['raw-jpg-stacker: _DSC6455.JPG + _DSC6455.ARW already stacked by a parallel run (stack stack-p)']);
+  });
+
+  it('still fails when the assets are not in one stack', () => {
+    const jpg = asset('Y.JPG');
+    const raw = asset('Y.ARW');
+    for (const stacks of [{}, { [jpg.id]: 'stack-p' }, { [jpg.id]: 'stack-p', [raw.id]: 'stack-q' }]) {
+      const { request } = fakeServer([jpg, raw], 500, stacks);
+      assert.throws(() => stackAsset(jpg, config, request), /POST \/stacks failed with 500/, JSON.stringify(stacks));
+    }
+  });
+
+  it('reports the stack error, not the lookup error, when the lookup fails', () => {
+    const jpg = asset('Z.JPG');
+    const raw = asset('Z.ARW');
+    const { request } = fakeServer([jpg, raw], 500);
+    const failingLookup: HttpRequest = (url, options) =>
+      options?.method === 'GET' ? { ok: false, status: 401, body: 'unauthorized' } : request(url, options);
+    assert.throws(() => stackAsset(jpg, config, failingLookup), /POST \/stacks failed with 500/);
   });
 });

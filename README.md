@@ -16,6 +16,9 @@ Changes:
   the shot fields Immich stores. A camera's serial number and shutter count would be stronger, but
   Immich doesn't store them, and a plugin can't read the file. Check those from outside Immich if
   you need them.
+- **No false errors from a parallel run** (0.2.1): when both files of a pair are processed at once,
+  the run that loses the race used to fail with `POST /stacks failed with 500`, although the stack
+  was there. It now reports a skip. In one 166-pair import on Immich 3.4.2, 26 runs hit this.
 - **No prebuilt binaries in git.** `dist/plugin.wasm` and `release/` are build output. A committed
   binary could silently be older than the source and the manifest.
 - **CI builds** (`.github/workflows/build.yml`): every push and pull request runs the type check,
@@ -36,8 +39,11 @@ Changes:
     only when both files have it; turn off with *Require same shot settings*).
 - If a RAW + JPEG/HEIC pair is found it creates a stack, cover first (JPEG/HEIC by default).
 - Whichever file of the pair is processed second does the stacking, so upload order doesn't matter.
-  If both are processed at the same moment, both runs build the same ordered list and Immich merges
-  them into one stack.
+  If both are processed at the same moment, both runs build the same ordered list (same cover). One
+  run's stack wins: Immich either merges the other request into it, or rejects the other request
+  with a 500 because the cover is already in a stack. In the second case the plugin checks with
+  `GET /api/assets/{id}` that both files are in one stack, logs "already stacked by a parallel
+  run" and reports a skip, not an error (0.2.1).
 - Files that are already in a stack, in the trash, videos, or other extensions are left alone.
 
 > **Why an API key?** Immich's plugin host functions (v3.3) can manage albums and tags but not stacks
