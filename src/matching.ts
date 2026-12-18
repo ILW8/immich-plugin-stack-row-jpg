@@ -12,6 +12,22 @@ export type StackerConfig = {
   primary: Primary;
   maxTimeDifferenceSeconds: number;
   matchCamera: boolean;
+  matchShot: boolean;
+};
+
+/**
+ * The EXIF fields Immich stores (table `asset_exif`) that are the same for every file of one shot.
+ * `exposureTime` is text in Immich ("1/500"); the others are numbers.
+ */
+export type ExifLike = {
+  make?: string | null;
+  model?: string | null;
+  lensModel?: string | null;
+  fNumber?: number | null;
+  exposureTime?: string | number | null;
+  iso?: number | null;
+  focalLength?: number | null;
+  dateTimeOriginal?: string | null;
 };
 
 /** Minimal view of an asset, shared by the workflow payload and the search API response. */
@@ -24,7 +40,7 @@ export type AssetLike = {
   stackId?: string | null;
   isTrashed?: boolean;
   deletedAt?: string | null;
-  exifInfo?: { make?: string | null; model?: string | null } | null;
+  exifInfo?: ExifLike | null;
 };
 
 export type FileKind = 'raw' | 'companion';
@@ -54,6 +70,7 @@ export const DEFAULTS: Omit<StackerConfig, 'apiKey'> = {
   primary: 'JPEG/HEIC',
   maxTimeDifferenceSeconds: 2,
   matchCamera: true,
+  matchShot: true,
 };
 
 /** Accepts "arw, .CR3;nef" or an array, returns ['arw', 'cr3', 'nef']. */
@@ -93,6 +110,7 @@ export const resolveConfig = (input: Record<string, unknown> | null | undefined)
     primary: config.primary === 'RAW' ? 'RAW' : 'JPEG/HEIC',
     maxTimeDifferenceSeconds,
     matchCamera: typeof config.matchCamera === 'boolean' ? config.matchCamera : DEFAULTS.matchCamera,
+    matchShot: typeof config.matchShot === 'boolean' ? config.matchShot : DEFAULTS.matchShot,
   };
 };
 
@@ -134,6 +152,61 @@ const sameCamera = (a: AssetLike, b: AssetLike) => {
     return false;
   }
   return true;
+};
+
+/** "1/500", "0.002" or 0.002 -> 0.002. Anything else -> undefined. */
+export const parseExposureTime = (value: unknown): number | undefined => {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value > 0 ? value : undefined;
+  }
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const fraction = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(value);
+  const seconds = fraction ? Number(fraction[1]) / Number(fraction[2]) : Number(value.trim() || Number.NaN);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+};
+
+const finite = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
+const captureSecond = (value?: string | null) => {
+  const time = value ? new Date(value).getTime() : Number.NaN;
+  return Number.isNaN(time) ? undefined : Math.floor(time / 1000);
+};
+
+const nearlyEqual = (a: number, b: number) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(a), Math.abs(b));
+
+/**
+ * Do two files look like the same shot? Compares capture second, lens, aperture, shutter speed,
+ * ISO and focal length. A field counts only when both files have it, so a value Immich failed to
+ * read never blocks a pair. Returns the first field that differs, or undefined when none does.
+ */
+export const shotMismatch = (a: AssetLike, b: AssetLike): string | undefined => {
+  const ea: ExifLike = a.exifInfo ?? {};
+  const eb: ExifLike = b.exifInfo ?? {};
+  const differ = <T>(x: T | undefined, y: T | undefined, same: (x: T, y: T) => boolean) =>
+    x !== undefined && y !== undefined && !same(x, y);
+  const text = (value?: string | null) => normalize(value) || undefined;
+
+  if (differ(captureSecond(ea.dateTimeOriginal), captureSecond(eb.dateTimeOriginal), (x, y) => x === y)) {
+    return 'capture second';
+  }
+  if (differ(text(ea.lensModel), text(eb.lensModel), (x, y) => x === y)) {
+    return 'lens';
+  }
+  if (differ(finite(ea.fNumber), finite(eb.fNumber), nearlyEqual)) {
+    return 'aperture';
+  }
+  if (differ(parseExposureTime(ea.exposureTime), parseExposureTime(eb.exposureTime), nearlyEqual)) {
+    return 'shutter speed';
+  }
+  if (differ(finite(ea.iso), finite(eb.iso), (x, y) => x === y)) {
+    return 'ISO';
+  }
+  if (differ(finite(ea.focalLength), finite(eb.focalLength), nearlyEqual)) {
+    return 'focal length';
+  }
+  return undefined;
 };
 
 const timeDifferenceSeconds = (a: AssetLike, b: AssetLike) =>
@@ -194,6 +267,9 @@ export const findSiblings = (asset: AssetLike, candidates: AssetLike[], config: 
       continue;
     }
     if (config.matchCamera && !sameCamera(asset, candidate)) {
+      continue;
+    }
+    if (config.matchShot && shotMismatch(asset, candidate) !== undefined) {
       continue;
     }
     siblings.push(candidate);

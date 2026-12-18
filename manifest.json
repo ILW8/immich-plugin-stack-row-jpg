@@ -1,8 +1,8 @@
 {
   "name": "raw-jpg-stacker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "title": "RAW + JPEG stacker",
-  "description": "Groups RAW files with their camera JPEG/HEIC (same file name, same capture time) into a single stack",
+  "description": "Groups RAW files with their camera JPEG/HEIC (same file name, same capture time and shot settings) into a single stack",
   "author": "maxxer",
   "wasmPath": "dist/plugin.wasm",
   "templates": [
@@ -20,6 +20,7 @@
             "primary": "JPEG/HEIC",
             "maxTimeDifferenceSeconds": 2,
             "matchCamera": true,
+            "matchShot": true,
             "rawExtensions": "arw,srf,sr2,cr2,cr3,crw,nef,nrw,raf,orf,ori,rw2,raw,dng,pef,srw,x3f,iiq,3fr,fff,erf,mef,mos,mrw,kdc,dcr,rwl",
             "companionExtensions": "jpg,jpeg,heic,heif,hif"
           }
@@ -70,26 +71,33 @@
             "default": true,
             "uiHint": { "order": 4 }
           },
+          "matchShot": {
+            "type": "boolean",
+            "title": "Require same shot settings",
+            "description": "Only stack files with the same capture second, lens, aperture, shutter speed, ISO and focal length (each compared only when both files have it)",
+            "default": true,
+            "uiHint": { "order": 5 }
+          },
           "rawExtensions": {
             "type": "string",
             "title": "RAW extensions",
             "description": "Comma-separated list of RAW file extensions",
             "default": "arw,srf,sr2,cr2,cr3,crw,nef,nrw,raf,orf,ori,rw2,raw,dng,pef,srw,x3f,iiq,3fr,fff,erf,mef,mos,mrw,kdc,dcr,rwl",
-            "uiHint": { "order": 5 }
+            "uiHint": { "order": 6 }
           },
           "companionExtensions": {
             "type": "string",
             "title": "JPEG/HEIC extensions",
             "description": "Comma-separated list of processed-image extensions to pair with RAW files (earlier = preferred cover)",
             "default": "jpg,jpeg,heic,heif,hif",
-            "uiHint": { "order": 6 }
+            "uiHint": { "order": 7 }
           },
           "serverUrl": {
             "type": "string",
             "title": "Immich server URL",
             "description": "How the plugin reaches the Immich API from inside the server container. Leave as http://localhost:2283 unless you run a separate microservices container",
             "default": "http://localhost:2283",
-            "uiHint": { "order": 7 }
+            "uiHint": { "order": 8 }
           }
         },
         "required": ["apiKey"]

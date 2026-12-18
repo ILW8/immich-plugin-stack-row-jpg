@@ -6,6 +6,20 @@ default) with a stack badge; open it to get to the RAW.
 
 Built for Immich **v3.3.x** (tested against the v3.3.5 plugin API).
 
+## This fork
+
+A fork of [maxxer/immich-plugin-stack-row-jpg](https://github.com/maxxer/immich-plugin-stack-row-jpg).
+Changes:
+
+- **Stricter matching** (0.2.0): with *Require same shot settings* on (the default), a pair must
+  also share the capture second, lens, aperture, shutter speed, ISO and focal length. These are
+  the shot fields Immich stores. A camera's serial number and shutter count would be stronger, but
+  Immich doesn't store them, and a plugin can't read the file. Check those from outside Immich if
+  you need them.
+- **No prebuilt binaries in git.** `dist/plugin.wasm` and `release/` are build output: run
+  `npm run package` (see [Development](#development)). A committed binary could silently be older
+  than the source and the manifest.
+
 ## How it works
 
 - Runs on the **Metadata extraction** trigger, so capture time and camera are known.
@@ -14,7 +28,9 @@ Built for Immich **v3.3.x** (tested against the v3.3.5 plugin API).
   - belong to the same user,
   - have the "other" kind of extension (RAW ↔ JPEG/HEIC; two JPEGs are never paired),
   - were taken within *Max time difference* seconds (default 2),
-  - come from the same camera make/model (when both files have that info).
+  - come from the same camera make/model (when both files have that info),
+  - have the same capture second, lens, aperture, shutter speed, ISO and focal length (each field
+    only when both files have it; turn off with *Require same shot settings*).
 - If a RAW + JPEG/HEIC pair is found it creates a stack, cover first (JPEG/HEIC by default).
 - Whichever file of the pair is processed second does the stacking, so upload order doesn't matter.
   If both are processed at the same moment, both runs build the same ordered list and Immich merges
@@ -30,7 +46,8 @@ Built for Immich **v3.3.x** (tested against the v3.3.5 plugin API).
 
 ### 1. Copy the plugin to the server
 
-The ready-to-use plugin folder is `release/raw-jpg-stacker/`:
+Build it first (`npm run package`, see [Development](#development)). The plugin folder is then
+`release/raw-jpg-stacker/`:
 
 ```
 release/raw-jpg-stacker/
@@ -59,8 +76,8 @@ services:
 (Or put the two variables in your `.env`.) Then `docker compose up -d`. The server log should show:
 
 ```
-Imported plugin raw-jpg-stacker@0.1.0 (1 methods) from /plugins/raw-jpg-stacker
-Loaded plugin with host functions: raw-jpg-stacker@0.1.0/worker
+Imported plugin raw-jpg-stacker@0.2.0 (1 methods) from /plugins/raw-jpg-stacker
+Loaded plugin with host functions: raw-jpg-stacker@0.2.0/worker
 ```
 
 Plugins are imported only at startup, so restart the server after installing or upgrading.
@@ -127,6 +144,7 @@ can make that file the cover or unstack the group.
 | Stack cover | `JPEG/HEIC` | Which file is shown in the timeline |
 | Max time difference (seconds) | `2` | `0` = match on file name only |
 | Require same camera | on | Ignored when either file has no make/model |
+| Require same shot settings | on | Capture second, lens, aperture, shutter speed, ISO, focal length; each compared only when both files have it |
 | RAW extensions | arw, cr2, cr3, nef, raf, orf, rw2, dng, … | Comma-separated |
 | JPEG/HEIC extensions | jpg, jpeg, heic, heif, hif | Earlier entries are preferred as cover when there are several |
 | Immich server URL | `http://localhost:2283` | How the plugin reaches the API from inside the container |

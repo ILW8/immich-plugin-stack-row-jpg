@@ -4,8 +4,10 @@ import {
   type AssetLike,
   findSiblings,
   orderForStack,
+  parseExposureTime,
   parseExtensionList,
   resolveConfig,
+  shotMismatch,
   splitFileName,
 } from '../src/matching.ts';
 import { type HttpRequest, buildSearchQuery, stackAsset } from '../src/stacker.ts';
@@ -55,6 +57,7 @@ describe('config', () => {
     assert.equal(config.primary, 'JPEG/HEIC');
     assert.equal(config.maxTimeDifferenceSeconds, 2);
     assert.equal(config.matchCamera, true);
+    assert.equal(config.matchShot, true);
     assert.ok(config.rawExtensions.includes('arw'));
   });
 
@@ -144,6 +147,83 @@ describe('findSiblings', () => {
   it('returns nothing when the asset itself is not eligible', () => {
     const png = asset('DSC01234.PNG');
     assert.deepEqual(findSiblings(png, [asset('DSC01234.ARW')], config), []);
+  });
+});
+
+describe('parseExposureTime', () => {
+  it('reads fractions, decimals and numbers', () => {
+    assert.equal(parseExposureTime('1/500'), 0.002);
+    assert.equal(parseExposureTime(' 1 / 4 '), 0.25);
+    assert.equal(parseExposureTime('0.5'), 0.5);
+    assert.equal(parseExposureTime('30'), 30);
+    assert.equal(parseExposureTime(0.002), 0.002);
+  });
+
+  it('rejects empty, zero and garbage values', () => {
+    for (const value of ['', '  ', '0', '1/0', 'abc', null, undefined, Number.NaN, -1]) {
+      assert.equal(parseExposureTime(value), undefined, String(value));
+    }
+  });
+});
+
+describe('shot settings', () => {
+  // As Immich stored a real Sony NEX-5R RAW + JPEG pair (asset_exif, 2026-12-18)
+  const shot = {
+    make: 'SONY',
+    model: 'NEX-5R',
+    lensModel: 'Sony E 55-210mm F4.5-6.3 OSS',
+    fNumber: 13,
+    exposureTime: '1/500',
+    iso: 400,
+    focalLength: 210,
+    dateTimeOriginal: '2025-10-02T06:55:29.000Z',
+  };
+  const jpg = asset('DSC00711.JPG', { exifInfo: shot });
+
+  it('pairs files whose shot fields all match', () => {
+    const raw = asset('DSC00711.ARW', { exifInfo: { ...shot } });
+    assert.equal(shotMismatch(jpg, raw), undefined);
+    assert.deepEqual(findSiblings(jpg, [raw], config), [raw]);
+  });
+
+  it('treats equal values in other notations as the same', () => {
+    const raw = asset('DSC00711.ARW', {
+      exifInfo: { ...shot, exposureTime: 0.002, lensModel: ' sony e 55-210mm f4.5-6.3 oss ', fNumber: 13.0000001 },
+    });
+    assert.equal(shotMismatch(jpg, raw), undefined);
+  });
+
+  it('names the first field that differs, and refuses the pair', () => {
+    const cases: [Partial<typeof shot>, string][] = [
+      [{ dateTimeOriginal: '2025-10-02T06:55:30.000Z' }, 'capture second'],
+      [{ lensModel: 'E 18-55mm F3.5-5.6 OSS' }, 'lens'],
+      [{ fNumber: 11 }, 'aperture'],
+      [{ exposureTime: '1/250' }, 'shutter speed'],
+      [{ iso: 800 }, 'ISO'],
+      [{ focalLength: 55 }, 'focal length'],
+    ];
+    for (const [change, field] of cases) {
+      const raw = asset('DSC00711.ARW', { exifInfo: { ...shot, ...change } });
+      assert.equal(shotMismatch(jpg, raw), field);
+      assert.deepEqual(findSiblings(jpg, [raw], config), [], field);
+    }
+  });
+
+  it('compares the capture time to the second, ignoring milliseconds', () => {
+    const raw = asset('DSC00711.ARW', { exifInfo: { ...shot, dateTimeOriginal: '2025-10-02T06:55:29.640Z' } });
+    assert.equal(shotMismatch(jpg, raw), undefined);
+  });
+
+  it('skips fields that either file lacks', () => {
+    const sparse = asset('DSC00711.ARW', { exifInfo: { make: 'SONY', model: 'NEX-5R', lensModel: null, iso: 400 } });
+    assert.equal(shotMismatch(jpg, sparse), undefined);
+    assert.equal(shotMismatch(jpg, asset('DSC00711.ARW', { exifInfo: null })), undefined);
+  });
+
+  it('can be turned off', () => {
+    const relaxed = resolveConfig({ apiKey: 'k', matchShot: false });
+    const raw = asset('DSC00711.ARW', { exifInfo: { ...shot, iso: 3200 } });
+    assert.deepEqual(findSiblings(jpg, [raw], relaxed), [raw]);
   });
 });
 
