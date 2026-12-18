@@ -16,9 +16,12 @@ Changes:
   the shot fields Immich stores. A camera's serial number and shutter count would be stronger, but
   Immich doesn't store them, and a plugin can't read the file. Check those from outside Immich if
   you need them.
-- **No prebuilt binaries in git.** `dist/plugin.wasm` and `release/` are build output: run
-  `npm run package` (see [Development](#development)). A committed binary could silently be older
-  than the source and the manifest.
+- **No prebuilt binaries in git.** `dist/plugin.wasm` and `release/` are build output. A committed
+  binary could silently be older than the source and the manifest.
+- **CI builds** (`.github/workflows/build.yml`): every push and pull request runs the type check,
+  the tests and `npm run package`. The build (`manifest.json`, `dist/plugin.wasm` and `SHA256SUMS`)
+  is uploaded as an artifact of the run. A tag `vX.Y.Z` that matches the manifest's version also
+  publishes a GitHub release with a zip.
 
 ## How it works
 
@@ -46,7 +49,9 @@ Changes:
 
 ### 1. Copy the plugin to the server
 
-Build it first (`npm run package`, see [Development](#development)). The plugin folder is then
+Download a build from this fork's [releases](https://github.com/ILW8/immich-plugin-stack-row-jpg/releases)
+or from the artifact of a CI run, and check it against `SHA256SUMS`. Or build it yourself
+(`npm run package`, see [Development](#development)); the plugin folder is then
 `release/raw-jpg-stacker/`:
 
 ```
